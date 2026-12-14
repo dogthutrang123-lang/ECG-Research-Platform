@@ -4,6 +4,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 df = pd.read_csv(ROOT / "data" / "ptbxl_database.csv")
+print("Total records:", len(df))
+print("Missing patient_id:", df["patient_id"].isna().sum())
+print("Missing strat_fold:", df["strat_fold"].isna().sum())
+print("Available folds:", sorted(df["strat_fold"].dropna().unique()))
 
 train = set(df.loc[df["strat_fold"].between(1, 8), "patient_id"])
 val = set(df.loc[df["strat_fold"] == 9, "patient_id"])

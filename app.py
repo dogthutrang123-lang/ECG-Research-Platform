@@ -1,6 +1,16 @@
+
 import json
 import sys
 from pathlib import Path
+
+from src.data import (
+    load_metadata,
+    build_table,
+    split_table,
+    read_ecg,
+    DIAGNOSTIC_LABELS,
+    RHYTHM_LABELS,
+)
 
 import numpy as np
 import pandas as pd
@@ -277,18 +287,51 @@ def show_experiment(folder):
     )
 
 
+
 def list_experiments(require_model=False):
     found = []
+
     for folder in ART.iterdir():
         if not folder.is_dir():
             continue
+
+        labels_file = folder / "per_label_metrics.csv"
+
+        if not labels_file.exists():
+            continue
+
+        try:
+            experiment_labels = set(
+                pd.read_csv(labels_file)["label"]
+                .dropna()
+                .astype(str)
+            )
+        except Exception:
+            continue
+
+        if not experiment_labels:
+            continue
+
+        if not experiment_labels.issubset(set(labels)):
+            continue
+
         if require_model:
-            has_model = (folder / "model.pt").exists() or (folder / "model.pkl").exists()
+            has_model = (
+                (folder / "model.pt").exists()
+                or (folder / "model.pkl").exists()
+            )
             if has_model:
                 found.append(folder)
+
         elif (folder / "metrics.json").exists():
             found.append(folder)
-    return sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)
+
+    return sorted(
+        found,
+        key=lambda p: p.stat().st_mtime,
+        reverse=True
+    )
+
 
 
 # ============================================================
@@ -605,8 +648,10 @@ elif page == "Model training":
         with st.spinner("Training CNN 1D and evaluating..."):
             try:
                 experiment = train_cnn(
-                    df, root, selected, fs, int(limit), epochs, batch
-                )
+                    df, root, selected, fs,
+                    int(limit), epochs, batch,
+                    task_mode=task_mode
+               )
                 st.session_state["last_training_experiment"] = str(experiment)
                 st.success(f"Training completed: {experiment}")
             except Exception as exc:
@@ -616,7 +661,8 @@ elif page == "Model training":
         with st.spinner("Extracting features and training Random Forest..."):
             try:
                 experiment = train_rf(
-                    df, root, selected, fs, int(limit)
+                    df, root, selected, fs, int(limit),
+                    task_mode=task_mode
                 )
                 st.session_state["last_training_experiment"] = str(experiment)
                 st.success(f"Training completed: {experiment}")
@@ -643,8 +689,7 @@ elif page == "Model training":
             experiments,
             index=default_idx,
             format_func=lambda folder: folder.name,
-            key="training_result_selector",
-        )
+            key=f"training_result_selector_{last}",        )
         show_experiment(selected_exp)
     else:
         st.info("Chưa có kết quả huấn luyện.")
@@ -775,41 +820,116 @@ elif page == "Evaluation":
                     per = per.copy()
                     per["support"] = supports
                     per["prevalence"] = supports / max(1, y_true.shape[0])
-
                     curve_labels = per["label"].astype(str).tolist()
+
                     chosen_curve_labels = st.multiselect(
                         "Chọn nhãn hiển thị trên đường cong",
                         curve_labels,
-                        default=curve_labels[:min(4, len(curve_labels))],
-                        key=f"curve_labels_{selected_exp.name}",
+                        default=curve_labels,
+                        key=f"curve_labels_{selected_exp.name}_all",
                     )
+
                     curve_type = st.radio(
                         "Loại đường cong",
                         ["Precision–Recall", "ROC"],
                         horizontal=True,
                         key=f"curve_type_{selected_exp.name}",
                     )
+
                     fig_curve = go.Figure()
+                    plotted_count = 0
+                    skipped_labels = []
+
                     for label in chosen_curve_labels:
                         j = curve_labels.index(label)
-                        if len(np.unique(y_true[:, j])) < 2:
-                            st.warning(f"Không thể vẽ {curve_type} cho {label}: tập test chỉ có một lớp.")
+
+                        positives = int(y_true[:, j].sum())
+                        negatives = int(len(y_true) - positives)
+
+                        if positives == 0 or negatives == 0:
+                            skipped_labels.append(
+                                f"{label} (positive={positives}, negative={negatives})"
+                            )
                             continue
+
                         if curve_type == "ROC":
-                            xx, yy, _ = roc_curve(y_true[:, j], y_score[:, j])
-                            score = roc_auc_score(y_true[:, j], y_score[:, j])
-                            fig_curve.add_trace(go.Scatter(x=xx, y=yy, mode="lines", name=f"{label} (AUROC={score:.3f})"))
+                            xx, yy, _ = roc_curve(
+                                y_true[:, j], y_score[:, j]
+                            )
+                            score = roc_auc_score(
+                                y_true[:, j], y_score[:, j]
+                            )
+
+                            fig_curve.add_trace(
+                                go.Scatter(
+                                    x=xx,
+                                    y=yy,
+                                    mode="lines",
+                                    name=f"{label} (AUROC={score:.3f})"
+                                )
+                            )
                         else:
-                            pp, rr, _ = precision_recall_curve(y_true[:, j], y_score[:, j])
-                            score = average_precision_score(y_true[:, j], y_score[:, j])
-                            fig_curve.add_trace(go.Scatter(x=rr, y=pp, mode="lines", name=f"{label} (AP={score:.3f})"))
+                            pp, rr, _ = precision_recall_curve(
+                                y_true[:, j], y_score[:, j]
+                            )
+                            score = average_precision_score(
+                                y_true[:, j], y_score[:, j]
+                            )
+
+                            fig_curve.add_trace(
+                                go.Scatter(
+                                    x=rr,
+                                    y=pp,
+                                    mode="lines",
+                                    name=f"{label} (AP={score:.3f})"
+                                )
+                            )
+
+                        plotted_count += 1
+
                     if curve_type == "ROC":
-                        fig_curve.add_trace(go.Scatter(x=[0, 1], y=[0, 1], mode="lines", line=dict(dash="dash"), name="Random baseline"))
-                        fig_curve.update_layout(xaxis_title="False Positive Rate", yaxis_title="True Positive Rate", yaxis=dict(range=[0, 1]))
+                        fig_curve.add_trace(
+                            go.Scatter(
+                                x=[0, 1],
+                                y=[0, 1],
+                                mode="lines",
+                                line=dict(dash="dash"),
+                                name="Random baseline"
+                            )
+                        )
+                        fig_curve.update_layout(
+                            xaxis_title="False Positive Rate",
+                            yaxis_title="True Positive Rate",
+                            yaxis=dict(range=[0, 1])
+                        )
                     else:
-                        fig_curve.update_layout(xaxis_title="Recall", yaxis_title="Precision", yaxis=dict(range=[0, 1]))
-                    fig_curve.update_layout(title=f"{curve_type} theo từng nhãn – Test set", height=480)
-                    st.plotly_chart(fig_curve, use_container_width=True)
+                        fig_curve.update_layout(
+                            xaxis_title="Recall",
+                            yaxis_title="Precision",
+                            yaxis=dict(range=[0, 1])
+                        )
+
+                    fig_curve.update_layout(
+                        title=f"{curve_type} theo từng nhãn – Test set",
+                        height=480
+                    )
+
+                    if plotted_count > 0:
+                        st.plotly_chart(fig_curve, use_container_width=True)
+                    else:
+                        st.info(
+                            "Không có nhãn nào được chọn có đủ cả lớp dương và lớp âm "
+                            "trong Test set. Không thể dựng đường cong."
+                        )
+
+                    if skipped_labels:
+                        st.info(
+                            "Đã bỏ qua các nhãn không đủ hai lớp: "
+                            + "; ".join(skipped_labels)
+                            + ". Đây là giới hạn phân bố dữ liệu Test, "
+                              "không phải lỗi vẽ biểu đồ."
+                        )
+
                     st.caption("Các đường cong được tính từ xác suất dự đoán lưu trên Test set; không dùng để tối ưu ngưỡng.")
 
                     st.markdown("### 4. Kiểm tra chất lượng đánh giá")

@@ -1,4 +1,4 @@
-# Dependency floors chosen for CPython 3.15 support on Windows x64.
+﻿# Python 3.12.16 - ECG Multi-label Classification
 streamlit>=1.55
 numpy>=2.5
 pandas>=3.0
@@ -7,3 +7,5 @@ scikit-learn>=1.7
 plotly>=6.0
 wfdb>=4.3
 torch>=2.15
+neurokit2
+matplotlib
